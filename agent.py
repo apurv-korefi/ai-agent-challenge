@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import List
 import pandas as pd
+import re
 
 ROOT = Path(__file__).parent.resolve()
 DATA = ROOT / "data"
@@ -48,31 +49,37 @@ def parse(pdf_path: str) -> pd.DataFrame:
             if {mode} == 1:
                 # Table-extract heuristic
                 tables = page.extract_tables()
-                if tables:
-                    for table in tables:
-                        for row in table[1:]: # Skip header row
-                            # Ensure row has correct number of elements
-                            if len(row) == len(EXPECTED):
-                                all_rows.append(row)
+                for table in tables:
+                    # Skip the first row as it's the header
+                    for row in table[1:]:
+                        # Ensure row has correct number of elements and isn't empty
+                        if row and len([x for x in row if x and x.strip()]) == len(EXPECTED):
+                            all_rows.append(row)
             else:
                 # Original regex/split-lines heuristic
                 text = page.extract_text() or ""
                 for line in text.splitlines():
                     line = line.strip()
-                    if not line or line.startswith("Date"):
+                    # Skip junk/header rows that start with specific patterns
+                    if not line or line.startswith("Date") or "Karbon" in line or "Description" in line:
                         continue
-                    m = re.match(r"^(\d{{2}}-\d{{2}}-\d{{4}})", line)
+                    # Match transaction rows: Date dd-mm-yyyy + rest
+                    m = re.match(r"^(\d{{2}}-\d{{2}}-\d{{4}})\s+(.*)$", line)
                     if m:
-                        parts = re.split(r"\\s{{2,}}|\\t", line)
+                        parts = re.split(r"\s{{2,}}|\t", line)
                         parts = [p.strip() for p in parts if p.strip()]
                         if len(parts) >= 5:
-                            all_rows.append(parts)
-
+                            all_rows.append(parts[:5])
+    
+    # Build dataframe
     df = pd.DataFrame(all_rows, columns=EXPECTED)
+    
     # Clean up and convert to numeric
-    for col in ["Debit Amt", "Credit Amt", "Balance"]:
+    numeric_cols = ["Debit Amt", "Credit Amt", "Balance"]
+    for col in numeric_cols:
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col].astype(str).str.replace('\\n', ''), errors="coerce").fillna(0)
+            # Handle potential non-numeric values and convert
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
 
     return df
 '''
