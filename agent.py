@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import List
 import pandas as pd
 import re
+import pdfplumber
 
 ROOT = Path(__file__).parent.resolve()
 DATA = ROOT / "data"
@@ -40,7 +41,7 @@ import pandas as pd
 import re
 import pdfplumber
 
-EXPECTED = [{cols_list}]
+EXPECTED_COLS = {cols}
 
 def parse(pdf_path: str) -> pd.DataFrame:
     all_rows = []
@@ -50,44 +51,41 @@ def parse(pdf_path: str) -> pd.DataFrame:
                 # Table-extract heuristic
                 tables = page.extract_tables()
                 for table in tables:
-                    # Intelligently check if the first row is a header before skipping it
-                    if table and all(col in str(table[0]) for col in EXPECTED):
+                    # Intelligently check if the first row is a header
+                    if table and any(col in str(table[0]) for col in EXPECTED_COLS):
                         data_rows = table[1:]
                     else:
                         data_rows = table
 
                     for row in data_rows:
-                        # Ensure row is not empty and has a sufficient number of elements
-                        if row and len([x for x in row if x and x.strip()]) >= len(EXPECTED):
-                            all_rows.append(row)
+                        # Ensure row is not empty and has enough elements
+                        if row and len(row) >= len(EXPECTED_COLS):
+                            # Clean up row elements
+                            clean_row = [re.sub(r'\\n', '', str(item)).strip() for item in row]
+                            all_rows.append(clean_row[:len(EXPECTED_COLS)])
             else:
                 # Original regex/split-lines heuristic
                 text = page.extract_text() or ""
-                for line in text.splitlines():
+                # Find all lines that start with a date pattern (DD-MM-YYYY)
+                lines = re.findall(r'\\b\\d{{2}}-\\d{{2}}-\\d{{4}}.*', text)
+                for line in lines:
                     line = line.strip()
-                    # Skip junk/header rows with more robust checks
-                    if not line or line.startswith("Date") or "Karbon" in line or "Description" in line or "Debit Amt" in line:
-                        continue
-                    
-                    # Match transaction rows starting with a date
-                    m = re.match(r"^(\d{{2}}-\d{{2}}-\d{{4}})", line)
-                    if m:
-                        parts = re.split(r"\s{{2,}}|\t", line)
-                        parts = [p.strip() for p in parts if p.strip()]
-                        if len(parts) >= len(EXPECTED):
-                            all_rows.append(parts[:len(EXPECTED)])
+                    parts = re.split(r"\\s{{2,}}", line)
+                    parts = [p.strip() for p in parts if p.strip()]
+                    if len(parts) >= len(EXPECTED_COLS):
+                        all_rows.append(parts[:len(EXPECTED_COLS)])
     
-    # Build dataframe
-    df = pd.DataFrame(all_rows, columns=EXPECTED)
+    # Create DataFrame from the collected rows
+    df = pd.DataFrame(all_rows, columns=EXPECTED_COLS)
     
-    # Clean up and convert to numeric
+    # Convert numeric columns
     numeric_cols = ["Debit Amt", "Credit Amt", "Balance"]
     for col in numeric_cols:
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col].astype(str).str.replace('\\n', ''), errors="coerce").fillna(0)
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
     
-    # Drop rows that are all zeros after conversion
-    df = df.replace(0, pd.NA).dropna(how='all').fillna(0)
+    # Drop rows that are fully empty
+    df = df.dropna(how='all')
     
     return df
 '''
