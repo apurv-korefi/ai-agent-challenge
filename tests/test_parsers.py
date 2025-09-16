@@ -1,50 +1,44 @@
-"""Test framework for generated parsers."""
+"""Test generated parsers"""
 
 import pytest
 import pandas as pd
+import os
 import importlib.util
 from pathlib import Path
 
-class TestGeneratedParsers:
+
+def test_icici_parser():
+    """Test the ICICI parser"""
+    parser_path = "custom_parsers/icici_parser.py"
+    pdf_path = "data/icici/icici_sample.pdf"
+    csv_path = "data/icici/icici_sample.csv"
     
-    def test_icici_parser(self):
-        """Test ICICI parser functionality."""
-        self._test_parser("icici")
+    # Check files exist
+    assert os.path.exists(parser_path), f"Parser not found: {parser_path}"
+    assert os.path.exists(pdf_path), f"PDF not found: {pdf_path}"
+    assert os.path.exists(csv_path), f"CSV not found: {csv_path}"
     
-    def _test_parser(self, bank_name: str):
-        """Generic parser test."""
-        project_root = Path(__file__).parent.parent
-        parser_file = project_root / "custom_parsers" / f"{bank_name}_parser.py"
-        data_dir = project_root / "data" / bank_name
-        
-        # Check if parser exists
-        assert parser_file.exists(), f"Parser file not found: {parser_file}"
-        
-        # Import parser
-        spec = importlib.util.spec_from_file_location(
-            f"{bank_name}_parser", parser_file
-        )
-        parser_module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(parser_module)
-        
-        # Check if parse function exists
-        assert hasattr(parser_module, 'parse'), "parse function not found in parser"
-        
-        # Find test files
-        pdf_files = list(data_dir.glob("*.pdf"))
-        csv_files = list(data_dir.glob("*.csv"))
-        
-        assert pdf_files, f"No PDF file found in {data_dir}"
-        assert csv_files, f"No CSV file found in {data_dir}"
-        
-        # Run parser
-        result_df = parser_module.parse(str(pdf_files[0]))
-        expected_df = pd.read_csv(csv_files[0])
-        
-        # Verify structure
-        assert isinstance(result_df, pd.DataFrame), "Parser must return DataFrame"
-        assert not result_df.empty, "Parser returned empty DataFrame"
-        assert set(result_df.columns) == set(expected_df.columns), \
-            f"Column mismatch. Expected: {list(expected_df.columns)}, Got: {list(result_df.columns)}"
-        
-        print(f"✅ {bank_name.upper()} parser test passed!")
+    # Import parser dynamically
+    spec = importlib.util.spec_from_file_location("icici_parser", parser_path)
+    parser_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(parser_module)
+    
+    # Run parser
+    result_df = parser_module.parse(pdf_path)
+    expected_df = pd.read_csv(csv_path)
+    
+    # Test assertions
+    assert isinstance(result_df, pd.DataFrame), "Parser must return DataFrame"
+    assert list(result_df.columns) == list(expected_df.columns), "Columns must match"
+    assert result_df.shape[0] > 0, "Parser must extract some data"
+    
+    print(f"✅ Parser extracted {len(result_df)} transactions")
+    print("Expected columns:", list(expected_df.columns))
+    print("Result columns:", list(result_df.columns))
+    print("\nSample data comparison:")
+    print("Expected first row:", expected_df.iloc[0].to_dict())
+    print("Result first row:", result_df.iloc[0].to_dict())
+
+
+if __name__ == "__main__":
+    test_icici_parser()
