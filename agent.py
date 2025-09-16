@@ -37,26 +37,44 @@ Contract: parse(pdf_path: str) -> pd.DataFrame with columns: {cols}
 from typing import List
 import pandas as pd
 import re
-try:
-    import pdfplumber
-except Exception as e:
-    raise RuntimeError("install pdfplumber") from e
+import pdfplumber
 
 EXPECTED = [{cols_list}]
 
 def parse(pdf_path: str) -> pd.DataFrame:
-    rows = []
+    all_rows = []
     with pdfplumber.open(pdf_path) as pdf:
-        for p in pdf.pages:
-{"            text = p.extract_text() or '\\n'\n            for line in text.splitlines():\n                parts = re.split(r\"\\s{{2,}}|\\t\", line)\n                parts = [x.strip() for x in parts if x.strip()]\n                if len(parts) >= 1:\n                    rows.append(parts)\n" if mode==0 else "            table = p.extract_table()\n            if table:\n                for r in table:\n                    rows.append([x or '' for x in r])\n"}
-    recs = []
-    for r in rows:
-        r = [str(x).strip() for x in r]
-        d = {{c: '' for c in EXPECTED}}
-        for i, v in enumerate(r[:len(EXPECTED)]):
-            d[EXPECTED[i]] = v
-        recs.append(d)
-    return pd.DataFrame.from_records(recs)[EXPECTED]
+        for page in pdf.pages:
+            if {mode} == 1:
+                # Table-extract heuristic
+                tables = page.extract_tables()
+                if tables:
+                    for table in tables:
+                        for row in table[1:]: # Skip header row
+                            # Ensure row has correct number of elements
+                            if len(row) == len(EXPECTED):
+                                all_rows.append(row)
+            else:
+                # Original regex/split-lines heuristic
+                text = page.extract_text() or ""
+                for line in text.splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("Date"):
+                        continue
+                    m = re.match(r"^(\d{{2}}-\d{{2}}-\d{{4}})", line)
+                    if m:
+                        parts = re.split(r"\\s{{2,}}|\\t", line)
+                        parts = [p.strip() for p in parts if p.strip()]
+                        if len(parts) >= 5:
+                            all_rows.append(parts)
+
+    df = pd.DataFrame(all_rows, columns=EXPECTED)
+    # Clean up and convert to numeric
+    for col in ["Debit Amt", "Credit Amt", "Balance"]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col].astype(str).str.replace('\\n', ''), errors="coerce").fillna(0)
+
+    return df
 '''
 
 def write_parser(fp: Path, content: str):
@@ -82,7 +100,7 @@ def make_spec(target: str):
 def agent_loop(target: str) -> int:
     ensure_custom_pkg()
     pdf, csv, schema = make_spec(target)
-    mode = 0
+    mode = 1 # Start with the table-extract heuristic as it's more robust
     for attempt in range(1, MAX_ATTEMPTS + 1):
         print(f"[agent] attempt {attempt}/{MAX_ATTEMPTS} (mode {mode})")
         content = simple_template(target, schema, mode)
