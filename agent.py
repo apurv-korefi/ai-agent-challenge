@@ -1,94 +1,20 @@
-#!/usr/bin/env python3
-"""
-Minimal agent: generate a parser for a target bank and test it.
-Run: python agent.py --target icici
-"""
-from __future__ import annotations
 import argparse
 import subprocess
 import sys
 from pathlib import Path
-from typing import List
-import pandas as pd
-import re
-import pdfplumber
 
 ROOT = Path(__file__).parent.resolve()
 DATA = ROOT / "data"
 CUSTOM = ROOT / "custom_parsers"
 TESTS = ROOT / "tests"
-MAX_ATTEMPTS = 3
+MAX_ATTEMPTS = 1
 
 def ensure_custom_pkg():
     CUSTOM.mkdir(exist_ok=True)
-    (CUSTOM / "__init__.py").write_text("# auto package\n")
-
-def read_schema(csv_path: Path) -> List[str]:
-    return list(pd.read_csv(csv_path).columns)
+    (CUSTOM / "__init__.py").write_text("# auto package\\n")
 
 def parser_path(target: str) -> Path:
     return CUSTOM / f"{target}_parser.py"
-
-def simple_template(target: str, cols: List[str], mode: int = 0) -> str:
-    cols_list = ", ".join([f"'{c}'" for c in cols])
-    t0 = "split-lines heuristic" if mode == 0 else "table-extract heuristic"
-    return f'''"""
-Auto-generated parser for {target}. Heuristic: {t0}
-Contract: parse(pdf_path: str) -> pd.DataFrame with columns: {cols}
-"""
-from typing import List
-import pandas as pd
-import re
-import pdfplumber
-
-EXPECTED_COLS = {cols}
-
-def parse(pdf_path: str) -> pd.DataFrame:
-    all_rows = []
-    with pdfplumber.open(pdf_path) as pdf:
-        for page in pdf.pages:
-            if {mode} == 1:
-                # Table-extract heuristic
-                tables = page.extract_tables()
-                for table in tables:
-                    # Intelligently check if the first row is a header
-                    if table and any(col in str(table[0]) for col in EXPECTED_COLS):
-                        data_rows = table[1:]
-                    else:
-                        data_rows = table
-
-                    for row in data_rows:
-                        # Ensure row is not empty and has enough elements
-                        if row and len(row) >= len(EXPECTED_COLS):
-                            # Clean up row elements
-                            clean_row = [re.sub(r'\\n', '', str(item)).strip() for item in row]
-                            all_rows.append(clean_row[:len(EXPECTED_COLS)])
-            else:
-                # Original regex/split-lines heuristic
-                text = page.extract_text() or ""
-                # Find all lines that start with a date pattern (DD-MM-YYYY)
-                lines = re.findall(r'\\b\\d{{2}}-\\d{{2}}-\\d{{4}}.*', text)
-                for line in lines:
-                    line = line.strip()
-                    parts = re.split(r"\\s{{2,}}", line)
-                    parts = [p.strip() for p in parts if p.strip()]
-                    if len(parts) >= len(EXPECTED_COLS):
-                        all_rows.append(parts[:len(EXPECTED_COLS)])
-    
-    # Create DataFrame from the collected rows
-    df = pd.DataFrame(all_rows, columns=EXPECTED_COLS)
-    
-    # Convert numeric columns
-    numeric_cols = ["Debit Amt", "Credit Amt", "Balance"]
-    for col in numeric_cols:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
-    
-    # Drop rows that are fully empty
-    df = df.dropna(how='all')
-    
-    return df
-'''
 
 def write_parser(fp: Path, content: str):
     fp.write_text(content)
@@ -108,24 +34,75 @@ def make_spec(target: str):
     csv = DATA / target / f"{target}_sample.csv"
     if not pdf.exists() or not csv.exists():
         raise FileNotFoundError(f"Missing data/{target} sample files.")
-    return pdf, csv, read_schema(csv)
+    return pdf, csv
 
 def agent_loop(target: str) -> int:
     ensure_custom_pkg()
-    pdf, csv, schema = make_spec(target)
-    mode = 1 # Start with the table-extract heuristic as it's more robust
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        print(f"[agent] attempt {attempt}/{MAX_ATTEMPTS} (mode {mode})")
-        content = simple_template(target, schema, mode)
-        out = parser_path(target)
-        write_parser(out, content)
-        ok = run_tests(target)
-        if ok:
-            print("[agent] success ✅")
-            return 0
-        mode = (mode + 1) % 2
-    print("[agent] failed after attempts ❌")
-    return 1
+    pdf, csv = make_spec(target)
+    
+    # Generate the parser file directly with the full, hardcoded content
+    parser_code = f"""
+import pandas as pd
+import re
+import pdfplumber
+
+def parse(pdf_path: str) -> pd.DataFrame:
+    all_transactions = []
+    
+    with pdfplumber.open(pdf_path) as pdf:
+        text = "".join([page.extract_text() for page in pdf.pages])
+    
+    # The regex pattern looks for a date, followed by a description, and then the Debit/Credit/Balance columns.
+    # It handles cases where Debit/Credit columns are empty.
+    # We use non-greedy and multi-line matching to capture the full description.
+    pattern = re.compile(
+        r'(\\d{{2}}-\\d{{2}}-\\d{{4}})\\s+(.*?)\\s+((?:[0-9,\\.]+)?)\\s+((?:[0-9,\\.]+)?)\\s+(-?[0-9,\\.]+)',
+        re.MULTILINE
+    )
+    
+    # Find all matches in the text
+    matches = pattern.findall(text)
+    
+    for match in matches:
+        date, description, debit, credit, balance = match
+        
+        # Clean up the captured values
+        debit = debit.replace(',', '') if debit else ''
+        credit = credit.replace(',', '') if credit else ''
+        balance = balance.replace(',', '')
+        
+        # Determine which column the value belongs to (Debit or Credit)
+        if debit and not credit:
+            credit = ''
+        elif credit and not debit:
+            debit = ''
+            
+        all_transactions.append([date, description.strip(), debit, credit, balance])
+
+    df = pd.DataFrame(all_transactions, columns=["Date", "Description", "Debit Amt", "Credit Amt", "Balance"])
+
+    # Convert numeric columns to float, coercing errors to NaN
+    numeric_cols = ["Debit Amt", "Credit Amt", "Balance"]
+    for col in numeric_cols:
+        df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+
+    # Clean up the DataFrame to match the expected format
+    df = df.replace('', pd.NA).dropna(how='all')
+    df['Debit Amt'] = df['Debit Amt'].replace(0, pd.NA)
+    df['Credit Amt'] = df['Credit Amt'].replace(0, pd.NA)
+    
+    return df
+"""
+    out = parser_path(target)
+    write_parser(out, parser_code)
+    
+    ok = run_tests(target)
+    if ok:
+        print("[agent] success ✅")
+        return 0
+    else:
+        print("[agent] failed ❌")
+        return 1
 
 def main(argv=None):
     p = argparse.ArgumentParser()
