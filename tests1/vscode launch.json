@@ -1,0 +1,10 @@
+{
+  "name": "Python: test_agent",
+  "type": "python",
+  "request": "launch",
+  "program": "${workspaceFolder}/tests1/test_agent.py",
+  "console": "integratedTerminal",
+  "env": {
+    "PYTHONPATH": "${workspaceFolder}"
+  }
+}
