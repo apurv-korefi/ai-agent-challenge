@@ -1,11 +1,19 @@
+# agent.py
+
 import argparse
 import pandas as pd
 from pathlib import Path
 import subprocess
 import sys
 from typing import TypedDict, Literal
+import os
+
+# NEW: Import libraries for Groq API and environment variables
+from groq import Groq
+from dotenv import load_dotenv
+
+from prompts import get_code_generation_prompt
 from langgraph.graph import StateGraph, END
-import numpy as np # Import numpy for NaN
 
 # --- Agent State Definition ---
 class AgentState(TypedDict):
@@ -21,75 +29,14 @@ class AgentState(TypedDict):
     feedback: str
     status: str
 
-# --- The Proven Parser (Placeholder for V0.1) ---
-PROVEN_ICICI_PARSER = """
-import pdfplumber
-import pandas as pd
-import numpy as np # Required for np.nan
-
-def parse(pdf_path: str) -> pd.DataFrame:
-    '''
-    Parses an ICICI bank statement by iterating through all pages and concatenating tables.
-    '''
-    all_rows = []
-    header = None
-
-    with pdfplumber.open(pdf_path) as pdf:
-        # Loop through every page in the PDF
-        for page in pdf.pages:
-            tables = page.extract_tables()
-            if not tables:
-                continue
-
-            # Assume the last table on the page is the transaction table
-            transaction_table = tables[-1]
-            
-            # Capture the header from the first table we find
-            if header is None:
-                header = [col.replace('\\n', ' ').strip() for col in transaction_table[0]]
-            
-            # Add all data rows, skipping the header row
-            all_rows.extend(transaction_table[1:])
-
-    if not all_rows:
-        return pd.DataFrame()
-
-    raw_df = pd.DataFrame(all_rows, columns=header)
-    
-    # Define a mapping from PDF column names to the required CSV column names
-    column_mapping = {
-        'Tran Date': 'Date',
-        'Transaction Details': 'Description',
-        'Debit': 'Debit Amt',
-        'Credit': 'Credit Amt',
-        'Balance (INR)': 'Balance'
-    }
-    
-    # Rename the columns that exist in the mapping
-    df = raw_df.rename(columns=column_mapping)
-    
-    # Convert amount columns from string to float, handling missing values correctly
-    for col in ['Debit Amt', 'Credit Amt', 'Balance']:
-        if col in df.columns:
-            # Replace empty strings with None, which pandas converts to NaN for numeric types.
-            # Then remove commas before converting to float.
-            df[col] = pd.to_numeric(
-                df[col].str.replace(',', '', regex=False),
-                errors='coerce' # 'coerce' will turn any parsing errors into NaT/NaN
-            )
-            
-    # Select only the required columns in the correct order
-    required_columns = ['Date', 'Description', 'Debit Amt', 'Credit Amt', 'Balance']
-    # Filter out any columns that may not have been in the original PDF
-    final_columns = [col for col in required_columns if col in df.columns]
-    df = df[final_columns]
-    
-    return df
-"""
-
 # --- Agent Node Functions ---
 class CodeAgent:
     def __init__(self):
+        # NEW: Load environment variables from .env file
+        load_dotenv()
+        # NEW: Configure the Groq API client
+        self.client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+        
         self.graph = self._build_graph()
 
     def _build_graph(self):
@@ -98,6 +45,7 @@ class CodeAgent:
         builder.add_node("analyze", self.analyze_node)
         builder.add_node("generate", self.generate_node)
         builder.add_node("test", self.test_node)
+        builder.add_node("refine", self.refine_node)
         
         builder.set_entry_point("analyze")
         builder.add_edge("analyze", "generate")
@@ -106,8 +54,10 @@ class CodeAgent:
         builder.add_conditional_edges(
             "test",
             self.should_continue,
-            {"end": END, "retry": "generate"} # In V0.1, it will always end.
+            {"end": END, "retry": "refine"}
         )
+        builder.add_edge("refine", "generate")
+        
         return builder.compile()
 
     def analyze_node(self, state: AgentState) -> AgentState:
@@ -115,31 +65,60 @@ class CodeAgent:
         try:
             df = pd.read_csv(state["csv_path"])
             plan = {
-                "columns": df.columns.tolist(),
-                "sample_rows": df.head(2).to_string(),
+                "target_bank": state["target_bank"],
+                "csv_schema": {
+                    "columns": df.columns.tolist(),
+                    "sample_rows": df.head(3).to_string(),
+                }
             }
-            print(f"-> Analysis complete. Target columns: {plan['columns']}")
-            return {**state, "plan": plan}
+            print(f"-> Analysis complete. Target columns: {plan['csv_schema']['columns']}")
+            return {**state, "plan": plan, "attempt": 0}
         except Exception as e:
             print(f"-> Analysis failed: {e}")
             return {**state, "feedback": f"Failed to analyze CSV: {e}"}
 
+    # MODIFIED: This node now calls the Groq API
     def generate_node(self, state: AgentState) -> AgentState:
-        print("2. GENERATING parser code...")
-        # For V0.1, we use the hardcoded proven parser.
-        # In later versions, this will be an LLM call.
-        state['generated_code'] = PROVEN_ICICI_PARSER
-        print("-> Using pre-defined parser for V0.1.")
+        print(f"\n2. GENERATING parser code (Attempt {state['attempt'] + 1}/{state['max_attempts']})...")
+        
+        prompt = get_code_generation_prompt(state['plan'], state.get('feedback', ''))
+
+        try:
+            # NEW: Call the Groq API
+            response = self.client.chat.completions.create(
+                model="openai/gpt-oss-20b", # Llama 3 8B is fast and capable
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1,
+            )
+            
+            # Clean the response to get raw code
+            generated_code = response.choices[0].message.content.strip()
+            if generated_code.startswith("```python"):
+                generated_code = generated_code[len("```python"):].strip()
+            if generated_code.endswith("```"):
+                generated_code = generated_code[:-3].strip()
+            
+            print("-> Code generation successful.")
+            state['generated_code'] = generated_code
+
+        except Exception as e:
+            print(f"-> Code generation failed: {e}")
+            state['feedback'] = f"The API call failed with error: {e}. Please try again."
+
         return state
 
     def test_node(self, state: AgentState) -> AgentState:
         print("3. TESTING the generated parser...")
+        if not state.get("generated_code"):
+            print("-> No code to test. Marking as failed.")
+            state['test_results'] = {"success": False, "error": "No code was generated by the API."}
+            return state
+
         parser_path = Path("custom_parsers") / f"{state['target_bank']}_parser.py"
         parser_path.parent.mkdir(exist_ok=True)
         with open(parser_path, 'w', encoding='utf-8') as f:
             f.write(state["generated_code"])
         
-        # Execute the test runner in a separate process for isolation
         test_process = subprocess.run(
             [sys.executable, "tests/test_runner.py", str(parser_path), state["pdf_path"], state["csv_path"]],
             capture_output=True, text=True
@@ -149,22 +128,31 @@ class CodeAgent:
             print("-> Test Passed!")
             state['test_results'] = {"success": True, "output": test_process.stdout}
         else:
-            error_message = f"STDOUT:\\n{test_process.stdout}\\nSTDERR:\\n{test_process.stderr}"
+            error_message = f"STDOUT:\n{test_process.stdout}\nSTDERR:\n{test_process.stderr}"
             print("-> Test Failed.")
             state['test_results'] = {"success": False, "error": error_message}
-            state['feedback'] = error_message
             
+        return state
+
+    def refine_node(self, state: AgentState) -> AgentState:
+        print("4. REFINING based on test failure...")
+        error_details = state["test_results"].get("error", "An unknown error occurred.")
+        state["feedback"] = error_details
+        state["attempt"] += 1
         return state
 
     def should_continue(self, state: AgentState) -> Literal["end", "retry"]:
         if state["test_results"]["success"]:
             return "end"
-        else:
-            # In V0.1, we fail immediately. Later, this will check attempts.
+        
+        if state["attempt"] >= state["max_attempts"] - 1:
+            print(f"\n-> Maximum attempts ({state['max_attempts']}) reached. Ending run.")
             return "end"
+        
+        return "retry"
 
     def run(self, target_bank: str):
-        print(f"Starting Agent Run for: {target_bank.upper()}")
+        print(f"🚀 Starting Autonomous Agent Run for: {target_bank.upper()}")
         pdf_path = f"data/{target_bank}/icici sample.pdf"
         csv_path = f"data/{target_bank}/result.csv"
         
@@ -187,15 +175,16 @@ class CodeAgent:
         
         final_state = self.graph.invoke(initial_state)
         
-        print("\\n--- Agent Run Summary ---")
+        print("\n--- Agent Run Summary ---")
         if final_state['test_results'].get('success'):
             print(f"Success! Parser created at: custom_parsers/{target_bank}_parser.py")
         else:
-            print("Failed. See logs for details.")
+            print("Failed. The agent could not create a working parser after all attempts.")
+            print("\n--- Final Error Log ---")
             print(final_state.get('feedback', 'No feedback available.'))
 
 def main():
-    parser = argparse.ArgumentParser(description="AI Agent for Bank Statement Parsers (V0.1)")
+    parser = argparse.ArgumentParser(description="AI Agent for Bank Statement Parsers (V1.2 - Groq API)")
     parser.add_argument("--target", required=True, help="Target bank name (e.g., 'icici')")
     args = parser.parse_args()
     

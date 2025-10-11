@@ -1,6 +1,9 @@
+# requirements.txt
+
 # Agent & AI Frameworks
 langgraph
-ollama
+groq # ADD THIS LINE
+python-dotenv
 pandas
 
 # PDF & Data Handling
