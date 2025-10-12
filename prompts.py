@@ -1,61 +1,67 @@
-# prompts.py
-
 def get_code_generation_prompt(plan: dict, feedback: str = "") -> str:
     """
-    Generates a very strict and example-driven prompt for the LLM.
+    Generates a V6 prompt that prioritizes a text-first, line-by-line parsing strategy.
     """
     
     csv_schema = plan.get('csv_schema', {})
     columns = csv_schema.get('columns', 'Not available')
     sample_rows = csv_schema.get('sample_rows', 'Not available')
+    pdf_snippet = plan.get('pdf_text_snippet', 'Not available')
 
     if feedback:
         instruction = f"""
-Your previous attempt failed. Here is the error feedback from the test run:
+Your previous attempt failed with this error:
 ---
 {feedback}
 ---
-Analyze the error and rewrite the entire Python parser function to fix the issue. **Refer to the 'Best Practices' section for the correct way to clean numeric data.**
+The error `The parser extracted 0 rows of data` means your code failed to extract any data. **Your previous strategy did not work.**
+You MUST now adopt the **'Text-First Parsing Strategy'**. Read the PDF page by page, line by line, and use string splitting or regular expressions to identify and parse the transaction rows.
 """
     else:
-        instruction = "Based on the context and best practices below, write the complete Python code for the parser."
+        instruction = "Based on the context below, write the complete Python code for the parser. Use the 'Text-First Parsing Strategy' as it is the most reliable."
 
     prompt = f"""
-You are an expert Python developer who writes clean, production-ready code.
+You are an expert Python developer who writes production-ready code to parse complex PDF documents.
 
-**Your Task:**
-Write a single Python function `parse(pdf_path: str) -> pd.DataFrame`.
+**Your Task:** Write a single, complete Python function `parse(pdf_path: str) -> pd.DataFrame`.
 
-**Critical Requirements & Rules:**
-1.  **Code Only:** Your output MUST BE ONLY raw Python code. Do not include any explanations, comments, or markdown.
-2.  **No Placeholders:** The generated code must be complete and functional.
-3.  **Dependencies:** You must import `pdfplumber`, `pandas`, and `numpy as np`.
-4.  **Multi-Page Logic:** The code must iterate through ALL pages of the PDF and combine transaction data.
+---
+**Primary Method: Text-First Parsing Strategy**
 
-**Best Practices & Examples:**
--   **Data Cleaning:** The most common source of errors is converting text to numbers. **Do not check for commas in a loop.** The best and safest way to handle numeric columns is to use `pd.to_numeric` with `errors='coerce'`. This automatically handles commas, spaces, and empty cells.
--   **Correct Code Example for Cleaning Columns:**
-    ```python
-    # This is the correct way to clean the numeric columns
-    for col in ['Debit Amt', 'Credit Amt', 'Balance']:
-        if col in df.columns:
-            # First, ensure the column is of string type to use .str accessor
-            df[col] = df[col].astype(str).str.replace(',', '', regex=False)
-            # Now, convert to numeric, turning errors into NaN
-            df[col] = pd.to_numeric(df[col], errors='coerce')
-    ```
+This is the most reliable method for bank statements. Do not rely on `.extract_tables()` unless it is clearly a simple grid.
+1.  Initialize an empty list to hold your transaction data (e.g., `all_transactions = []`).
+2.  Loop through each `page` in `pdf.pages`.
+3.  Get all the text from the page using `page.extract_text()`.
+4.  Split the text into individual `lines` using `text.split('\\n')`.
+5.  Loop through each `line` in `lines`.
+6.  For each line, try to identify if it's a transaction. A transaction line usually starts with a date and contains numbers.
+7.  If it's a transaction line, split the line into its components (Date, Narration, Debit, etc.). Be careful with lines that wrap around.
+8.  Create a dictionary or list for the cleaned transaction and append it to `all_transactions`.
+9.  After processing all pages, create the final DataFrame: `df = pd.DataFrame(all_transactions)`.
 
-**Context for the Parser:**
--   **Target Bank:** {plan.get('target_bank', 'Unknown')}
--   **Required CSV Columns:** The final DataFrame MUST have these columns in this exact order: `{columns}`.
--   **Sample CSV Data:**
-    ```
-    {sample_rows}
-    ```
+---
+**Critical Requirements:**
+1.  **Code Only:** Your output MUST BE ONLY raw Python code. Do not include explanations or markdown.
+2.  **Complete Code:** The function must be fully implemented. No placeholders.
+3.  **Dependencies:** Import `pdfplumber`, `pandas`, and `numpy as np`.
+4.  **Data Cleaning**: Column headers must be stripped of whitespace. Numeric columns must be cleaned of commas and converted using `pd.to_numeric(..., errors='coerce')`.
 
-**Instruction:**
+---
+**CONTEXT FOR THE PARSER**
+
+**1. PDF Content Sample (for layout and headers):**
+```text
+{pdf_snippet}
+2. Required CSV Schema (The final structure):
+
+Columns: {columns}
+
+Sample Data:
+
+{sample_rows}
+Instruction:
 {instruction}
 
-Now, provide the complete, clean Python code.
+Now, provide the complete, clean Python code using the Text-First strategy.
 """
     return prompt

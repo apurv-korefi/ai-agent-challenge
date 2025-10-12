@@ -1,13 +1,11 @@
-# requirements.txt
-
 # Agent & AI Frameworks
 langgraph
-groq # ADD THIS LINE
-python-dotenv
-pandas
+ollama
 
 # PDF & Data Handling
+pandas
 pdfplumber
+PyMuPDF
 
 # For running tests via subprocess
 pytest
