@@ -1,0 +1,11 @@
+# Agent & AI Frameworks
+langgraph
+ollama
+
+# PDF & Data Handling
+pandas
+pdfplumber
+PyMuPDF
+
+# For running tests via subprocess
+pytest
