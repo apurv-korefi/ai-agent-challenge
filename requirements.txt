@@ -1,0 +1,19 @@
+# ---- Core runtime ----
+pandas>=2.1
+numpy>=1.25
+python-dateutil>=2.9
+
+# ---- PDF/Table parsing ----
+camelot-py>=0.11.0
+pdfplumber>=0.11.0
+
+# ---- Testing (green pytest demo) ----
+pytest>=8.0
+
+# ---- LLM providers (install all, or just the one you’ll use) ----
+google-generativeai>=0.7.2
+groq>=0.11.0
+openai>=1.40.0
+
+# ---- Envioremnt (api,paths) ----
+dotenv
